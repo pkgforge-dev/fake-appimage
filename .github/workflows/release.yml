@@ -1,0 +1,172 @@
+name: fake-appimage release
+
+# Called by release-plz once it has published a release. A release created
+# with GITHUB_TOKEN triggers no other workflow, so `on: release` would never
+# fire. Run it by hand to attach binaries to an existing release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the binaries to
+        type: string
+        required: true
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.tag }}
+  cancel-in-progress: true
+
+permissions:
+  attestations: write
+  contents: write
+  id-token: write
+
+jobs:
+  publish-binaries:
+    name: Publish binaries
+    runs-on: ${{ matrix.build.RUNNER }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+          - {
+              NAME: x86_64-linux,
+              RUNNER: ubuntu-24.04,
+              TARGET: x86_64-unknown-linux-musl,
+            }
+          - {
+              NAME: aarch64-linux,
+              RUNNER: ubuntu-24.04-arm,
+              TARGET: aarch64-unknown-linux-musl,
+            }
+          - {
+              NAME: riscv64-linux,
+              RUNNER: ubuntu-24.04,
+              TARGET: riscv64gc-unknown-linux-musl,
+              ZIGTARGET: riscv64-linux-musl,
+            }
+          - {
+              NAME: loongarch64-linux,
+              RUNNER: ubuntu-24.04,
+              TARGET: loongarch64-unknown-linux-musl,
+              ZIGTARGET: loongarch64-linux-musl,
+            }
+          - {
+              NAME: ppc64-linux,
+              RUNNER: ubuntu-24.04,
+              TARGET: powerpc64-unknown-linux-musl,
+              ZIGTARGET: powerpc64-linux-musl,
+            }
+          - {
+              NAME: ppc64le-linux,
+              RUNNER: ubuntu-24.04,
+              TARGET: powerpc64le-unknown-linux-musl,
+              ZIGTARGET: powerpc64le-linux-musl,
+            }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools b3sum
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # stable
+        with:
+          # the toolchain selector must be an explicit input now that the
+          # action is pinned to a sha (the ref no longer carries it)
+          toolchain: stable
+          targets: ${{ matrix.build.TARGET }}
+
+      - name: Install zig
+        if: ${{ matrix.build.ZIGTARGET }}
+        run: |
+          curl -fL --retry 3 -o "$RUNNER_TEMP/zig.tar.xz" \
+            "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz"
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/zig"
+          tar xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP/zig" --strip-components=1
+
+      - name: Create zig-cc linker wrapper
+        if: ${{ matrix.build.ZIGTARGET }}
+        run: |
+          {
+            echo '#!/bin/bash'
+            echo 'args=()'
+            echo 'for a in "$@"; do'
+            echo '  case "$a" in'
+            echo '    *fix-cortex-a53-843419*) continue ;;'
+            echo '    -nostartfiles) continue ;;'
+            echo '    crt1.o|Scrt1.o|rcrt1.o|crti.o|crtn.o) continue ;;'
+            echo '    crtbegin.o|crtend.o|crtbeginS.o|crtendS.o) continue ;;'
+            echo '    -lc) continue ;;'
+            echo '    -Wl,--no-rosegment|--no-rosegment) continue ;;'
+            echo '    */self-contained/*.o) continue ;;'
+            echo '    --target=*-unknown-linux-*)'
+            echo '      t="${a#--target=}"'
+            echo '      t="${t/-unknown-linux-/-linux-}"'
+            echo '      args+=("-target" "$t")'
+            echo '      ;;'
+            echo '    *) args+=("$a") ;;'
+            echo '  esac'
+            echo 'done'
+            echo "exec \"$RUNNER_TEMP/zig/zig\" cc -target ${{ matrix.build.ZIGTARGET }} \"\${args[@]}\""
+          } > "$RUNNER_TEMP/zigcc"
+          chmod +x "$RUNNER_TEMP/zigcc"
+
+      - name: Build
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.build.ZIGTARGET }}" ]; then
+            TENV=$(echo "${{ matrix.build.TARGET }}" | tr 'a-z-' 'A-Z_')
+            export CARGO_TARGET_${TENV}_LINKER="$RUNNER_TEMP/zigcc"
+            # zstd-sys and other C build scripts need a target C compiler
+            export CC_$(echo "${{ matrix.build.TARGET }}" | tr '-' '_')="$RUNNER_TEMP/zigcc"
+            # CARGO_TARGET_RUSTFLAGS (not RUSTFLAGS) so the flags do not leak
+            # into build scripts
+            export CARGO_TARGET_RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no"
+            export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-cache"
+            export ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-cache"
+          fi
+          cargo build --release --locked --target ${{ matrix.build.TARGET }}
+
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          mkdir -p release
+          cp {LICENSE,README.md} release/
+          cp "target/${{ matrix.build.TARGET }}/release/fake-appimage" release/
+
+      - name: Create release artifacts
+        shell: bash
+        run: |
+          name="fake-appimage-${{ matrix.build.NAME }}"
+          cp release/fake-appimage "$name"
+          b3sum "$name" > "$name.b3sum"
+          tar -cJvf "$name.tar.xz" release/
+          b3sum "$name.tar.xz" > "$name.tar.xz.b3sum"
+
+      - name: Upload to release
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: fake-appimage-${{ matrix.build.NAME }}*
+          file_glob: true
+          overwrite: true
+          tag: ${{ inputs.tag }}
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: "fake-appimage-${{ matrix.build.NAME }}"
+          subject-path: fake-appimage-${{ matrix.build.NAME }}*
