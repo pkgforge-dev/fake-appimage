@@ -123,7 +123,11 @@ fn apprun_stub_execs_appimage_or_warns() {
     fs::set_permissions(&apprun, fs::Permissions::from_mode(0o755)).unwrap();
 
     let fake_appimage = dir.path().join("fake-appimage-binary");
-    fs::write(&fake_appimage, "#!/bin/sh\nprintf 'executed:%s\\n' \"$1\"\n").unwrap();
+    fs::write(
+        &fake_appimage,
+        "#!/bin/sh\nprintf 'executed:%s\\n' \"$1\"\n",
+    )
+    .unwrap();
     fs::set_permissions(&fake_appimage, fs::Permissions::from_mode(0o755)).unwrap();
 
     let out = Command::new(&apprun)
@@ -134,7 +138,10 @@ fn apprun_stub_execs_appimage_or_warns() {
     assert!(out.status.success());
     assert_eq!(out.stdout, b"executed:hello\n");
 
-    let out = Command::new(&apprun).env_remove("APPIMAGE").output().unwrap();
+    let out = Command::new(&apprun)
+        .env_remove("APPIMAGE")
+        .output()
+        .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
