@@ -27,12 +27,16 @@ use crate::squashfs::{self, build_squashfs, parse_superblock, SquashfsFile, Squa
 /// `AppRun` stub placed in the metadata SquashFS.
 ///
 /// It exists so the dummy filesystem looks like a conventional AppDir to
-/// tools that expect an `AppRun`, while making it obvious that this image is
-/// not meant to be mounted and executed through a real AppImage runtime.
+/// tools that expect an `AppRun`. When a sandbox runs the stub with `APPIMAGE`
+/// pointing at an executable path, it executes that binary directly. Otherwise
+/// it prints a warning similar to pkgforge appimagetool's stub and fails.
 pub const APPRUN_STUB: &[u8] = b"#!/bin/sh\n\
 # fake-appimage metadata sidecar: there is no AppDir payload in this image.\n\
 # The executable is the static ELF binary itself; run this file directly.\n\
-echo \"fake-appimage: no AppDir payload; run this AppImage directly.\" >&2\n\
+if [ -x \"$APPIMAGE\" ]; then\n\
+    exec \"$APPIMAGE\" \"$@\"\n\
+fi\n\
+echo \"fake-appimage: This is not the real AppImage payload, this is a fake AppImage metadata sidecar, please run this AppImage directly or set APPIMAGE to its path.\" >&2\n\
 exit 1\n";
 
 pub const DIGEST_MD5_SECTION: &str = ".digest_md5";
