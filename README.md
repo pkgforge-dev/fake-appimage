@@ -383,10 +383,12 @@ and make sure `.zsync` and AppImage remain paired for the same build.
   Incompressible blocks are stored raw with the per-block uncompressed bit.
   No fragments and no xattrs.
 - Padded with zeros to 4096 bytes; `bytes_used` is the logical size.
-- `AppRun` is a stub that prints
-  `fake-appimage: no AppDir payload; run this AppImage directly.` to stderr and
-  exits 1. It exists so AppDir-oriented tools see a conventional layout; it is
-  never called when the fake AppImage is executed normally.
+- `AppRun` is a stub that exists so AppDir-oriented tools see a conventional
+  layout; it is never called when the fake AppImage is executed normally. If
+  `APPIMAGE` is set to an executable path (for example by a sandbox), it runs
+  `exec "$APPIMAGE" "$@"`. Otherwise it prints
+  `fake-appimage: This is not the real AppImage payload, this is a fake AppImage metadata sidecar, please run this AppImage directly or set APPIMAGE to its path.`
+  to stderr and exits 1.
 
 ## Inspect mode
 
